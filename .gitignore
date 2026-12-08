@@ -1,0 +1,11 @@
+# macOS
+.DS_Store
+__MACOSX/
+
+# Compiled binaries
+*.o
+*.out
+*.exe
+
+# Editor
+.vscode/
