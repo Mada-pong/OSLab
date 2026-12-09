@@ -3,6 +3,7 @@
 #include <unistd.h>
 #include <pthread.h>
 #include <semaphore.h>
+#include <sys/wait.h>
 #include <fcntl.h> /* For O_* constants */
 
 const char *semName1 = "my_sema1";
