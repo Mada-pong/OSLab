@@ -1,0 +1,933 @@
+#include <iostream>
+#include "fs.h"
+#include <cstring>
+#include <stack>
+
+FS::FS()
+{
+    std::cout << "FS::FS()... Creating file system\n";
+
+    disk.read(FAT_BLOCK, (uint8_t*)fat);
+    currentDir = ROOT_BLOCK;
+}
+
+FS::~FS()
+{
+
+}
+
+int FS::getFileIndex(std::string filepath, int& index)
+{
+    int nrOfEntries = BLOCK_SIZE / sizeof(dir_entry);
+    dir_entry root_dir[nrOfEntries];
+
+    if (disk.read(currentDir, (uint8_t*)root_dir) != 0) {
+        std::cout << "Something went wrong, cannot read from Root directory\n";
+        return -1;
+    }
+
+    index = -1; 
+
+    // loop every row and find the matching filename
+    for (int i = 0; i < nrOfEntries; i++) {
+
+        if (strcmp(root_dir[i].file_name, filepath.c_str()) == 0) {
+            
+            index = i; // remember this row
+        }
+    }
+
+    if (index == -1) {
+        std::cout << "File or files not found\n";
+        
+        return -1;
+    }
+
+    return 0;
+}
+
+int
+FS::readFile(int fileindex, std::string& content)
+{
+    int nrOfEntries = BLOCK_SIZE / sizeof(dir_entry);
+    dir_entry root_dir[nrOfEntries];
+
+    if (disk.read(currentDir, (uint8_t*)root_dir) != 0) {
+        std::cout << "Something went wrong, cannot read from Root directory\n";
+        return -1;
+    }
+
+    int currentBlock = root_dir[fileindex].first_blk;
+    int remainingBytes = root_dir[fileindex].size;
+
+    int block_count = 0;
+
+    //Get all the content from previous file and move them into content string 
+    while (remainingBytes > 0 && currentBlock != FAT_EOF) {
+
+        uint8_t buffer[BLOCK_SIZE]; // temp space for 4096 bytes
+
+        if (disk.read(currentBlock, buffer) != 0) {
+            return -1;
+        }
+
+        // take the smallest number
+        int contentBytes = std::min(remainingBytes, BLOCK_SIZE);
+        
+        content.append(reinterpret_cast<char*>(buffer), contentBytes);
+
+        block_count++;
+        
+        remainingBytes -= contentBytes;
+        currentBlock = fat[currentBlock];
+    }
+
+    return 0;
+}
+
+// formats the disk, i.e., creates an empty file system
+int
+FS::format()
+{
+    for (int i = 0; i < BLOCK_SIZE/2; i++) {
+        fat[i] = FAT_FREE;
+    }
+
+    // sets index 0 and 1 to -1 (used)
+    fat[ROOT_BLOCK] = FAT_EOF;
+    fat[FAT_BLOCK] = FAT_EOF;
+
+    // Empty ROOT directory with all 0
+    uint8_t root[BLOCK_SIZE] = {0};
+
+    if (disk.write(ROOT_BLOCK, root) != 0) { // block 0
+        
+        return -1;
+    }
+
+    if (disk.write(FAT_BLOCK, (uint8_t*)fat) != 0) { // block 1
+
+        return -1;
+    }
+    currentDir = ROOT_BLOCK; // mkdir
+
+    return 0;
+
+}
+
+// create <filepath> creates a new file on the disk, the data content is
+// written on the following rows (ended with an empty row)
+int
+FS::create(std::string filepath)
+{
+    std::cout << "FS::create(" << filepath << ")\n";
+
+    dir_entry root_dir[BLOCK_SIZE / sizeof(dir_entry)];
+    disk.read(ROOT_BLOCK, (uint8_t*)root_dir);
+
+    int free_entry = -1;
+
+    for (int i = 0; i < BLOCK_SIZE / sizeof(dir_entry); i++) {
+
+        //Check if directory is empty 
+        if (root_dir[i].file_name[0] != '\0') {
+
+            if (strcmp(root_dir[i].file_name, filepath.c_str()) == 0) {
+                std::cout << "File already exists!\n";
+                return -1;
+            }   
+        }
+
+        else if (free_entry == -1) {
+            free_entry = i;
+        }
+    }
+
+    if (free_entry == -1) {
+        std::cout << "Directory is full!\n";
+        return -1;
+    }
+
+    dir_entry entry{};
+
+    std::string content; 
+    std::string line; 
+
+    while (true) { 
+        std::getline(std::cin, line); 
+
+        if (line.empty()) {
+            break;
+        }   
+
+        content += line + "\n";
+    }
+    
+    if (content.length() == 0) {
+        //case for 0 content
+    }
+
+    strncpy(entry.file_name, filepath.c_str(), sizeof(entry.file_name) - 1);
+    entry.file_name[55] = '\0';
+    entry.size = content.length();
+
+    int fat_blocks_needed = (content.length() + BLOCK_SIZE - 1) / BLOCK_SIZE;
+    int* fat_blocks = new int[fat_blocks_needed];
+    int fat_count = 0;
+
+    //Find free fat indexes 
+    for (int i = 0; i < BLOCK_SIZE / 2; i++) {
+        if (fat_count == fat_blocks_needed) {
+            break;
+        }
+
+        if (fat[i] == FAT_FREE) {
+            fat_blocks[fat_count] = i;
+            fat_count++; 
+        }
+    }
+
+    if (fat_count < fat_blocks_needed) {
+        std::cout << "Not enough memory.\n";
+        return -1;
+    }
+
+    entry.first_blk = fat_blocks[0];
+    entry.type = 0; 
+    entry.access_rights = 0x06;
+
+    root_dir[free_entry] = entry;
+
+    //Modify the fat array properly 
+    for (int i = 0; i < fat_blocks_needed; i++) {
+        //If index is at the end, set it as EOF and break
+        if (i == fat_blocks_needed - 1) {
+            fat[fat_blocks[i]] = FAT_EOF;
+            break;
+        }
+
+        fat[fat_blocks[i]] = fat_blocks[i + 1];
+    }
+
+    for (int i = 0; i < fat_blocks_needed; i++) {
+        uint8_t buffer[BLOCK_SIZE] = {0};
+        int offset = i * BLOCK_SIZE;
+
+        int bytes_to_copy = std::min(
+            (int)content.length() - offset,
+            BLOCK_SIZE
+        );
+
+        std::memcpy(buffer, content.data() + offset, bytes_to_copy);
+
+        if (disk.write(fat_blocks[i], buffer) != 0) {
+            return -1;
+        }
+    }
+
+    if (disk.write(FAT_BLOCK, (uint8_t*)fat) != 0) {
+        return -1;
+    }
+
+    if (disk.write(ROOT_BLOCK, (uint8_t*)root_dir) != 0) {
+        return -1;
+    }
+
+    delete[] fat_blocks;
+
+    return 0;
+}
+
+// cat <filepath> reads the content of a file and prints it on the screen
+int
+FS::cat(std::string filepath)
+{
+    std::cout << "FS::cat(" << filepath << ")\n";
+
+    // read the current dir and make space for 64 in memory (rows)
+    int nrOfEntries = BLOCK_SIZE / sizeof(dir_entry);
+    dir_entry currentEntries[nrOfEntries];
+
+    if (disk.read(currentDir, (uint8_t*)currentEntries) != 0) {
+        std::cout << "Something went wrong, cannot read from current directory\n";
+        return -1;
+    }
+
+    int foundMatch = -1;
+
+    // loop every row and find the matching filename
+    for (int i = 0; i < nrOfEntries; i++) {
+
+        if (strcmp(currentEntries[i].file_name, filepath.c_str()) == 0) {
+            
+            foundMatch = i; // remember this row
+            break;
+        }
+    }
+
+    if (foundMatch == -1) {
+        std::cout << "FILE NOT FOUND\n";
+        
+        return -1;
+    }
+    if (currentEntries[foundMatch].type == TYPE_DIR) {
+        std::cout << "ERROR: This is a directory and NOT A FILE\n";
+        return -1;
+    }
+
+    // Start at block foundMatch with remainingBytes
+    int currentBlock = currentEntries[foundMatch].first_blk;
+    int remainingBytes = currentEntries[foundMatch].size;
+
+    while (remainingBytes > 0 && currentBlock != FAT_EOF) {
+
+        uint8_t buffer[BLOCK_SIZE]; // temp space for 4096 bytes
+
+        if (disk.read(currentBlock, buffer) != 0) {
+            return -1;
+        }
+        // take the smallest number
+        int printBytes = std::min(remainingBytes, BLOCK_SIZE);
+        
+        std::cout.write((char*) buffer, printBytes);
+
+        remainingBytes -= printBytes;
+        currentBlock = fat[currentBlock];
+    }
+
+    return 0;
+}
+
+// ls lists the content in the currect directory (files and sub-directories)
+int
+FS::ls()
+{
+    // Copy currentDir into entries
+    int nrOfEntries = BLOCK_SIZE / sizeof(dir_entry); // 64 rows
+    dir_entry entries[nrOfEntries];
+
+    if (disk.read(currentDir, (uint8_t*)entries) != 0) {
+        return -1;
+    }
+
+    std::cout << "name\t type\t size\n"; // header
+
+    // Loop thru rows and print out used rows ( SKIP unused rows thats '\0' and "..")
+    for (int i = 0; i < nrOfEntries; i++) {
+
+        if (entries[i].file_name[0] == '\0' || strcmp(entries[i].file_name, "..") == 0) {
+            continue;
+        }
+        
+        if (entries[i].type == TYPE_DIR) {
+
+            std::cout << entries[i].file_name << "\t dir\t -\n";
+        }
+        else {
+            std::cout << entries[i].file_name << "\t file\t " << entries[i].size << "\n";
+        }
+    }
+
+    return 0;
+}
+
+// cp <sourcepath> <destpath> makes an exact copy of the file
+// <sourcepath> to a new file <destpath>
+int
+FS::cp(std::string sourcepath, std::string destpath)
+{
+    std::cout << "FS::cp(" << sourcepath << "," << destpath << ")\n";
+
+    int nrOfEntries = BLOCK_SIZE / sizeof(dir_entry);
+    
+    dir_entry currentEntries[nrOfEntries];
+    disk.read(currentDir, (uint8_t*)currentEntries);
+
+    int sourceEntryIndex = -1;
+    int destinationPathIndex = -1;
+
+    getFileIndex(sourcepath, sourceEntryIndex);
+    getFileIndex(destpath, destinationPathIndex);
+
+    if (currentEntries[destinationPathIndex].type == TYPE_FILE) {
+        std::cout << "Error: cannot use cp on an existing file.!\n";
+        return -1;
+    }
+
+    if (sourceEntryIndex == -1 || destinationPathIndex == -1) {
+        std::cout << "Source or destination path was not found.\n";
+        return -1;
+    }
+    
+    std::string content;
+    readFile(sourceEntryIndex, content);
+    
+    //Find free fat indexes for block count 
+    int block_count = (content.length() + BLOCK_SIZE - 1) / BLOCK_SIZE;
+    int* fat_blocks = new int[block_count];
+    int fat_count = 0;
+
+    for (int i = 0; i < BLOCK_SIZE / 2; i++) {
+        if (fat_count == block_count) {
+            break;
+        }
+
+        if (fat[i] == FAT_FREE) {
+            fat_blocks[fat_count] = i;
+            fat_count++; 
+        }
+    }
+
+    if (fat_count < block_count) {
+        std::cout << "Not enough memory.\n";
+        return -1;
+    }
+
+    //Create an entry
+    dir_entry entry{};
+
+    entry.file_name[55] = '\0';
+    entry.size = content.length();
+
+    entry.first_blk = fat_blocks[0];
+    entry.type = 0; 
+    entry.access_rights = 0x06;
+
+    int destinationBlock = currentDir;
+
+    if (currentEntries[destinationPathIndex].type == TYPE_DIR) {
+        destinationBlock = currentEntries[destinationPathIndex].first_blk;
+
+        strncpy(entry.file_name, sourcepath.c_str(), sizeof(entry.file_name) - 1);
+
+        if (disk.read(destinationBlock, (uint8_t*)currentEntries) != 0) {
+            delete[] fat_blocks;
+            return -1;
+        }
+    }
+    else {
+        strncpy(entry.file_name, destpath.c_str(), sizeof(entry.file_name) - 1);
+    }
+
+    int free_entry = -1; 
+
+    //Find a free entry in the directory
+    for (int i = 0; i < nrOfEntries; i++) {
+
+        //Check if directory is empty 
+        if (currentEntries[i].file_name[0] == '\0') {
+            if(free_entry == -1) {
+                free_entry = i;
+                break;
+            }
+        }
+    }
+
+    if (free_entry == -1) {
+        std::cout << "Directory is full!\n";
+
+        delete[] fat_blocks;
+        return -1;
+    }
+
+    currentEntries[free_entry] = entry;
+
+    if (disk.write(destinationBlock, (uint8_t*)currentEntries) != 0) {
+        delete[] fat_blocks;
+        return -1;
+    }
+
+    //Modify the fat array properly 
+    for (int i = 0; i < block_count; i++) {
+        //If index is at the end, set it as EOF and break
+        if (i == block_count - 1) {
+            fat[fat_blocks[i]] = FAT_EOF;
+            break;
+        }
+
+        fat[fat_blocks[i]] = fat_blocks[i + 1];
+    }
+
+    for (int i = 0; i < block_count; i++) {
+        uint8_t buffer[BLOCK_SIZE] = {0};
+        int offset = i * BLOCK_SIZE;
+
+        int bytes_to_copy = std::min((int)content.length() - offset, BLOCK_SIZE);
+
+        std::memcpy(buffer, content.data() + offset, bytes_to_copy);
+
+        if (disk.write(fat_blocks[i], buffer) != 0) {
+            delete[] fat_blocks;
+            return -1;
+        }
+    }
+
+    if (disk.write(FAT_BLOCK, (uint8_t*)fat) != 0) {
+        delete[] fat_blocks;
+        return -1;
+    }
+
+    delete[] fat_blocks;
+
+    return 0;
+}
+
+// mv <sourcepath> <destpath> renames the file <sourcepath> to the name <destpath>,
+// or moves the file <sourcepath> to the directory <destpath> (if dest is a directory)
+int
+FS::mv(std::string sourcepath, std::string destpath)
+{
+    std::cout << "FS::mv(" << sourcepath << "," << destpath << ")\n";
+
+    int nrOfEntries = BLOCK_SIZE / sizeof(dir_entry);
+    dir_entry root_dir[nrOfEntries];
+
+    if (disk.read(currentDir, (uint8_t*)root_dir) != 0) {
+        std::cout << "Something went wrong, cannot read from Root directory\n";
+        return -1;
+    }
+
+    int foundMatch = -1;
+
+    // loop every row and find the matching filename
+    for (int i = 0; i < nrOfEntries; i++) {
+
+        if (strcmp(root_dir[i].file_name, sourcepath.c_str()) == 0) {
+            
+            foundMatch = i; // remember this row
+        }
+        else if (strcmp(root_dir[i].file_name, destpath.c_str()) == 0) {
+            std::cout << "Can not MV to an existing destination path. \n";
+            return -1;
+        }
+    }
+
+    if (foundMatch == -1) {
+        std::cout << "FILE NOT FOUND\n";
+        
+        return -1;
+    }
+
+    dir_entry entry{};
+
+    strncpy(entry.file_name, destpath.c_str(), sizeof(entry.file_name) - 1);
+    entry.file_name[55] = '\0';
+    entry.size = root_dir[foundMatch].size;
+    entry.first_blk = root_dir[foundMatch].first_blk;
+    entry.type = root_dir[foundMatch].type;
+    entry.access_rights = root_dir[foundMatch].access_rights;
+
+    //Overwrite the previous entry with the new entry
+    root_dir[foundMatch] = entry;
+
+    //Save it to the disk 
+    if (disk.write(ROOT_BLOCK, (uint8_t*)root_dir) != 0) {
+        return -1;
+    }
+
+    return 0;
+}
+
+// rm <filepath> removes / deletes the file <filepath>
+int
+FS::rm(std::string filepath)
+{
+    std::cout << "FS::rm(" << filepath << ")\n";
+
+    int nrOfEntries = BLOCK_SIZE / sizeof(dir_entry);
+    dir_entry current_directory[nrOfEntries];
+
+    if (disk.read(currentDir, (uint8_t*)current_directory) != 0) {
+        std::cout << "Something went wrong, cannot read from Root directory\n";
+        return -1;
+    }
+
+    int foundMatch = -1;
+
+    // loop every row and find the matching filename
+    for (int i = 0; i < nrOfEntries; i++) {
+
+        if (strcmp(current_directory[i].file_name, filepath.c_str()) == 0) {
+            
+            foundMatch = i; // remember this row
+        }
+    }
+
+    if (foundMatch == -1) {
+        std::cout << "FILE NOT FOUND\n";
+        
+        return -1;
+    }
+
+    int current_block = current_directory[foundMatch].first_blk; 
+
+    //check if the directory has more than 1 item
+    if (current_directory[foundMatch].type == TYPE_DIR) {
+        dir_entry childEntries[nrOfEntries]; 
+        disk.read(current_block, (uint8_t*)childEntries);
+
+        int entryCount = 0;
+
+        for (int i = 0; i < nrOfEntries; i++) {
+            if (childEntries[i].file_name[0] != '\0') {
+                entryCount++;
+
+                if (entryCount >= 1){
+                    break;
+                }
+            }
+        }
+
+        //If entry count is higher than 2 then the directory is not empty.
+        if (entryCount >= 1) {
+            std::cout << "Directory is not empty. \n";
+            return -1;
+        }
+    }
+
+    while (current_block != FAT_EOF) {
+        int next_block = fat[current_block];
+
+        fat[current_block] = FAT_FREE;
+
+        current_block = next_block;
+    }
+
+    fat[current_block] = FAT_FREE;
+
+    dir_entry empty_entry = {};
+    current_directory[foundMatch] = empty_entry;
+    
+    if (disk.write(FAT_BLOCK, (uint8_t*)fat) != 0) {
+        return -1;
+    }
+
+    if (disk.write(currentDir, (uint8_t*)current_directory) != 0) {
+        return -1;
+    }
+
+    return 0;
+}
+
+// append <filepath1> <filepath2> appends the contents of file <filepath1> to
+// the end of file <filepath2>. The file <filepath1> is unchanged.
+int
+FS::append(std::string filepath1, std::string filepath2)
+{
+    std::cout << "FS::append(" << filepath1 << "," << filepath2 << ")\n";
+
+    int nrOfEntries = BLOCK_SIZE / sizeof(dir_entry);
+    dir_entry root_dir[nrOfEntries];
+
+    if (disk.read(ROOT_BLOCK, (uint8_t*)root_dir) != 0) {
+        std::cout << "Something went wrong, cannot read from Root directory\n";
+        return -1;
+    }
+
+    int foundSourceFile = -1; 
+    int foundDestinationFile = -1;
+
+    if (getFileIndex(filepath1, foundSourceFile) == -1){
+        return -1;
+    }
+
+    
+    if (getFileIndex(filepath2, foundDestinationFile) == -1){
+        return -1;
+    }
+
+    std::string sourceContent;
+    std::string destContent;
+
+    if (readFile(foundSourceFile, sourceContent) == -1) {
+        return -1;
+    }
+
+    if (readFile(foundDestinationFile, destContent) == -1) {
+        return -1;
+    }
+
+    destContent += sourceContent;
+
+    int fat_blocks_needed = (destContent.length() + BLOCK_SIZE - 1) / BLOCK_SIZE;
+    int* fat_blocks = new int[fat_blocks_needed];
+    int fat_count = 0;
+
+    //Find free fat indexes 
+    for (int i = 0; i < BLOCK_SIZE / 2; i++) {
+        if (fat_count == fat_blocks_needed) {
+            break;
+        }
+
+        if (fat[i] == FAT_FREE) {
+            fat_blocks[fat_count] = i;
+            fat_count++; 
+        }
+    }
+
+    if (fat_count < fat_blocks_needed) {
+        std::cout << "Not enough memory.\n";
+        return -1;
+    }
+
+    //Modify the fat array properly 
+    for (int i = 0; i < fat_blocks_needed; i++) {
+        //If index is at the end, set it as EOF and break
+        if (i == fat_blocks_needed - 1) {
+            fat[fat_blocks[i]] = FAT_EOF;
+            break;
+        }
+
+        fat[fat_blocks[i]] = fat_blocks[i + 1];
+    }
+
+    for (int i = 0; i < fat_blocks_needed; i++) {
+        uint8_t buffer[BLOCK_SIZE] = {0};
+        int offset = i * BLOCK_SIZE;
+
+        int bytes_to_copy = std::min(
+            (int)destContent.length() - offset,
+            BLOCK_SIZE
+        );
+
+        std::memcpy(buffer, destContent.data() + offset, bytes_to_copy);
+
+        if (disk.write(fat_blocks[i], buffer) != 0) {
+            return -1;
+        }
+    }
+    
+    //Free the old FAT chain. 
+    int current_block = root_dir[foundDestinationFile].first_blk; 
+
+    while (current_block != FAT_EOF) {
+        int next_block = fat[current_block];
+
+        fat[current_block] = FAT_FREE;
+
+        current_block = next_block;
+    }
+
+    dir_entry entry{};
+
+    strncpy(entry.file_name, filepath2.c_str(), sizeof(entry.file_name) - 1);
+    entry.file_name[55] = '\0';
+    entry.size = destContent.length();
+
+    entry.first_blk = fat_blocks[0];
+    entry.type = 0; 
+    entry.access_rights = 0x06;
+
+    //Add the entry to the directory
+    root_dir[foundDestinationFile] = entry;
+
+
+    if (disk.write(FAT_BLOCK, (uint8_t*)fat) != 0) {
+        return -1;
+    }
+
+    if (disk.write(ROOT_BLOCK, (uint8_t*)root_dir) != 0) {
+        return -1;
+    }
+
+    delete[] fat_blocks;
+
+    return 0;
+}
+
+// mkdir <dirpath> creates a new sub-directory with the name <dirpath>
+// in the current directory
+int
+FS::mkdir(std::string dirpath)
+{
+    std::cout << "FS::mkdir(" << dirpath << ")\n";
+
+    // Checks for dir name and length
+    if (dirpath == "..") {
+        std::cout << "This directory name is INVALID\n";
+        return -1;
+    }
+
+    if (dirpath.length() > 55) {
+        std::cout << "This name is too long\n";
+        return -1;
+    }
+
+    // currentEntries == parents table
+    int nrOfEntries = BLOCK_SIZE / sizeof(dir_entry);
+    dir_entry currentEntries[nrOfEntries];
+
+    if (disk.read(currentDir, (uint8_t*)currentEntries) != 0) {
+        return -1;
+    }
+
+    int free_entry = -1;
+
+    for (int i = 0; i < nrOfEntries; i++) {
+
+        //Check if the entry is empty. 
+        if (currentEntries[i].file_name[0] != '\0') {
+            
+            //Check if name is taken or not
+            if (strcmp(currentEntries[i].file_name, dirpath.c_str()) == 0) {
+                std::cout << "This file name already exists!\n";
+                return -1;
+            }   
+        }
+
+        else if (free_entry == -1) {
+            free_entry = i;
+        }
+    }
+
+    if (free_entry == -1) {
+        std::cout << "Directory is full!\n";
+        return -1;
+    }
+
+    // Find a free BLOCK for the new dir
+    int newBlock = -1;
+
+    for (int i = 0; i < BLOCK_SIZE / 2; i++) {
+
+        if (fat[i] == FAT_FREE) {
+
+            newBlock = i;
+            break;
+        }
+    }
+    if (newBlock == -1) {
+        std::cout << "Disk space is full\n";
+        return -1;
+    }
+
+    // Create the new directory own table only containing ".."
+    // newEntries == new directory table
+    dir_entry newEntries[nrOfEntries] = {};
+
+    strcpy(newEntries[0].file_name, "..");
+    newEntries[0].first_blk = currentDir;
+    newEntries[0].type = TYPE_DIR;
+    newEntries[0].access_rights = READ | WRITE | EXECUTE; // rwx 
+
+    if (disk.write(newBlock, (uint8_t*)newEntries) != 0) {
+        return -1;
+    }
+
+    // Set the "newBlock" as used on the disk
+    fat[newBlock] = FAT_EOF;
+
+    if (disk.write(FAT_BLOCK, (uint8_t*)fat) != 0) {
+        return -1;
+    }
+
+    // One row describing the new dir and put into currentEntries (parents table)
+    dir_entry entry {};
+
+    strncpy(entry.file_name, dirpath.c_str(), sizeof(entry.file_name) -1);
+    entry.size = 0;
+    entry.first_blk = newBlock;
+    entry.type = TYPE_DIR;
+    entry.access_rights = READ | WRITE | EXECUTE;
+
+    currentEntries[free_entry] = entry;
+
+    if (disk.write(currentDir, (uint8_t*)currentEntries) != 0) {
+        return -1;
+    }
+
+    return 0;
+}
+
+// cd <dirpath> changes the current (working) directory to the directory named <dirpath>
+int
+FS::cd(std::string dirpath)
+{
+    std::cout << "FS::cd(" << dirpath << ")\n";
+
+    int nrOfEntries = BLOCK_SIZE / sizeof(dir_entry);
+    dir_entry currentEntries[nrOfEntries];
+
+    if (disk.read(currentDir, (uint8_t*)currentEntries) != 0) {
+        return -1;
+    }
+
+    int foundMatch = -1;
+
+    for (int i = 0; i < BLOCK_SIZE / sizeof(dir_entry); i++) {
+        if (currentEntries[i].file_name[0] != '\0') {
+            if (strcmp(currentEntries[i].file_name, dirpath.c_str()) == 0) {
+                foundMatch = i;
+                break;
+            }
+        }
+    }
+
+    if (foundMatch == -1) {
+        std::cout << "Error: no valid directory was found. \n";
+        return -1;
+    }
+
+    if (currentEntries[foundMatch].type != TYPE_DIR) {
+        std::cout << "Error: trying to use CD for a file. \n";
+        return -1;
+    }
+
+    currentDir = currentEntries[foundMatch].first_blk;
+
+    return 0;
+}
+
+// pwd prints the full path, i.e., from the root directory, to the current
+// directory, including the currect directory name
+int
+FS::pwd()
+{
+    std::string path;
+
+    int tempDirectory = currentDir;
+    int nrOfEntries = BLOCK_SIZE / sizeof(dir_entry);
+    
+    while (tempDirectory != ROOT_BLOCK) {
+        //Read the current directory and find parent which is at [0]
+        dir_entry currentEntries[nrOfEntries];
+        disk.read(tempDirectory, (uint8_t*)currentEntries);
+
+        int parentBlock = currentEntries[0].first_blk;
+        
+        //Read from the parent entry
+        dir_entry parentEntries[nrOfEntries];
+        disk.read(parentBlock, (uint8_t*)parentEntries);
+        
+        //Find the entry matching the tempDirectory and add it to the path. 
+        for (int i = 0; i < nrOfEntries; i++) {
+            if (parentEntries[i].file_name[0] != '\0') {
+                if (parentEntries[i].first_blk == tempDirectory) {
+
+                    path.insert(0, "/" + std::string(parentEntries[i].file_name));
+                    break;
+                }
+            }
+        }
+
+        //Step up through the parent
+        tempDirectory = parentBlock;
+    }
+
+    if (path.empty()) {
+        path = "/";
+    }
+
+    std::cout << path << std::endl; 
+
+    return 0;
+}
+
+// chmod <accessrights> <filepath> changes the access rights for the
+// file <filepath> to <accessrights>.
+int
+FS::chmod(std::string accessrights, std::string filepath)
+{
+    std::cout << "FS::chmod(" << accessrights << "," << filepath << ")\n";
+    return 0;
+}
