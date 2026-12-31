@@ -127,11 +127,10 @@ FS::resolvePath(std::string filepath, int& parentDirectory)
     dir_entry current_entries[nrOfEntries];
     
     int startingValue = 0; 
-    int directory = 0; 
+    int directory = ROOT_BLOCK; 
 
     //Absolute path if item 0 contains nothing. 
     if (parts[0].empty()) {
-        directory = ROOT_BLOCK;
         parentDirectory = directory;
         startingValue = 1;
     }
@@ -162,6 +161,8 @@ FS::resolvePath(std::string filepath, int& parentDirectory)
     }
     
     //If it manage to traverse all the way down then the final component exist. 
+
+    //TODO NEED TO CHECK IF THE FINAL COMPONENT IS A FILE OR A DIR
     return -1;
 }
 
