@@ -2,6 +2,8 @@
 #include "fs.h"
 #include <cstring>
 #include <stack>
+#include <sstream>
+#include <vector>
 
 FS::FS()
 {
@@ -16,12 +18,12 @@ FS::~FS()
 
 }
 
-int FS::getFileIndex(std::string filepath, int& index)
+int FS::getFileIndex(int directory, std::string filepath, int& index)
 {
     int nrOfEntries = BLOCK_SIZE / sizeof(dir_entry);
-    dir_entry root_dir[nrOfEntries];
+    dir_entry directoryEntries[nrOfEntries];
 
-    if (disk.read(currentDir, (uint8_t*)root_dir) != 0) {
+    if (disk.read(directory, (uint8_t*)directoryEntries) != 0) {
         std::cout << "Something went wrong, cannot read from Root directory\n";
         return -1;
     }
@@ -30,16 +32,13 @@ int FS::getFileIndex(std::string filepath, int& index)
 
     // loop every row and find the matching filename
     for (int i = 0; i < nrOfEntries; i++) {
-
-        if (strcmp(root_dir[i].file_name, filepath.c_str()) == 0) {
+        if (strcmp(directoryEntries[i].file_name, filepath.c_str()) == 0) {
             
             index = i; // remember this row
         }
     }
 
     if (index == -1) {
-        std::cout << "File or files not found\n";
-        
         return -1;
     }
 
@@ -106,6 +105,78 @@ FS::findFreeEntry(dir_entry *entries, int& index)
     }
 
     return 0;
+}
+
+int 
+FS::resolvePath(std::string filepath, int& parentDirectory) 
+{
+    std::stringstream ss(filepath);
+    std::string word; 
+    std::vector<std::string> parts; 
+    
+    while (std::getline(ss, word, '/')) {
+        parts.push_back(word);
+    }
+    
+    //If there is no path, then there is no path to resolve here.
+    if (parts.size() == 1) {
+        return 0;
+    }
+
+    int nrOfEntries = BLOCK_SIZE / sizeof(dir_entry);
+    dir_entry current_entries[nrOfEntries];
+    
+    int startingValue = 0; 
+    int directory = 0; 
+
+    //Absolute path if item 0 contains nothing. 
+    if (parts[0].empty()) {
+        directory = ROOT_BLOCK;
+        parentDirectory = directory;
+        startingValue = 1;
+    }
+    else
+    {
+        directory = currentDir;
+        parentDirectory = currentDir;
+    }
+
+    int entryIndex = -1;
+
+    for (int i = startingValue; i < parts.size(); i++) {
+        //-1 means that there is no entry index found at the current directory.
+        disk.read(directory, (uint8_t*)current_entries);
+        int result = getFileIndex(directory, parts[i], entryIndex);
+
+        //If we cant find the item in the last directory entires
+        //Then the item does not exist and we should safely be able to return 0 given i has reached proper size.
+        if (result == -1 && i == parts.size() - 1) {
+            parentDirectory = directory;
+            return 0;
+        }
+        else if (result == -1 && i < parts.size() - 1) {
+            return -1;
+        }
+
+        directory = current_entries[entryIndex].first_blk;
+    }
+    
+    //If it manage to traverse all the way down then the final component exist. 
+    return -1;
+}
+
+std::string
+FS::getFileNameFromPath(std::string filepath) 
+{
+    std::stringstream ss(filepath);
+    std::string word; 
+    std::vector<std::string> parts; 
+    
+    while (std::getline(ss, word, '/')) {
+        parts.push_back(word);
+    }
+
+    return parts[parts.size() - 1];
 }
 
 // formats the disk, i.e., creates an empty file system
@@ -369,8 +440,8 @@ FS::cp(std::string sourcepath, std::string destpath)
     int sourceEntryIndex = -1;
     int destinationPathIndex = -1;
 
-    getFileIndex(sourcepath, sourceEntryIndex);
-    getFileIndex(destpath, destinationPathIndex);
+    getFileIndex(currentDir, sourcepath, sourceEntryIndex);
+    getFileIndex(currentDir, destpath, destinationPathIndex);
 
     if (currentEntries[destinationPathIndex].type == TYPE_FILE) {
         std::cout << "Error: cannot use cp on an existing file.!\n";
@@ -513,7 +584,7 @@ FS::mv(std::string sourcepath, std::string destpath)
     int sourceIndex = -1;
     int destinationIndex = -1;
 
-    if (getFileIndex(sourcepath, sourceIndex) == -1 ){
+    if (getFileIndex(currentDir, sourcepath, sourceIndex) == -1 ){
         std::cout << "Error: Source file was not found.\n";
         return -1;
     }
@@ -675,12 +746,12 @@ FS::append(std::string filepath1, std::string filepath2)
     int foundSourceFile = -1; 
     int foundDestinationFile = -1;
 
-    if (getFileIndex(filepath1, foundSourceFile) == -1){
+    if (getFileIndex(currentDir, filepath1, foundSourceFile) == -1){
         return -1;
     }
 
     
-    if (getFileIndex(filepath2, foundDestinationFile) == -1){
+    if (getFileIndex(currentDir, filepath2, foundDestinationFile) == -1){
         return -1;
     }
 
@@ -801,37 +872,26 @@ FS::mkdir(std::string dirpath)
         return -1;
     }
 
+    int parentDirectory = currentDir;
+
+    if (resolvePath(dirpath, parentDirectory) == -1) {
+        std::cout << "Error: No path available. \n";
+        return -1; 
+    }
+
+    dirpath = getFileNameFromPath(dirpath);
+
     // currentEntries == parents table
     int nrOfEntries = BLOCK_SIZE / sizeof(dir_entry);
     dir_entry currentEntries[nrOfEntries];
 
-    if (disk.read(currentDir, (uint8_t*)currentEntries) != 0) {
+    if (disk.read(parentDirectory, (uint8_t*)currentEntries) != 0) {
         return -1;
     }
 
-    int free_entry = -1;
+    int freeEntry = -1;
 
-    for (int i = 0; i < nrOfEntries; i++) {
-
-        //Check if the entry is empty. 
-        if (currentEntries[i].file_name[0] != '\0') {
-            
-            //Check if name is taken or not
-            if (strcmp(currentEntries[i].file_name, dirpath.c_str()) == 0) {
-                std::cout << "This file name already exists!\n";
-                return -1;
-            }   
-        }
-
-        else if (free_entry == -1) {
-            free_entry = i;
-        }
-    }
-
-    if (free_entry == -1) {
-        std::cout << "Directory is full!\n";
-        return -1;
-    }
+    findFreeEntry(currentEntries, freeEntry);
 
     // Find a free BLOCK for the new dir
     int newBlock = -1;
@@ -854,7 +914,7 @@ FS::mkdir(std::string dirpath)
     dir_entry newEntries[nrOfEntries] = {};
 
     strcpy(newEntries[0].file_name, "..");
-    newEntries[0].first_blk = currentDir;
+    newEntries[0].first_blk = parentDirectory;
     newEntries[0].type = TYPE_DIR;
     newEntries[0].access_rights = READ | WRITE | EXECUTE; // rwx 
 
@@ -878,9 +938,9 @@ FS::mkdir(std::string dirpath)
     entry.type = TYPE_DIR;
     entry.access_rights = READ | WRITE | EXECUTE;
 
-    currentEntries[free_entry] = entry;
+    currentEntries[freeEntry] = entry;
 
-    if (disk.write(currentDir, (uint8_t*)currentEntries) != 0) {
+    if (disk.write(parentDirectory, (uint8_t*)currentEntries) != 0) {
         return -1;
     }
 
@@ -902,14 +962,7 @@ FS::cd(std::string dirpath)
 
     int foundMatch = -1;
 
-    for (int i = 0; i < BLOCK_SIZE / sizeof(dir_entry); i++) {
-        if (currentEntries[i].file_name[0] != '\0') {
-            if (strcmp(currentEntries[i].file_name, dirpath.c_str()) == 0) {
-                foundMatch = i;
-                break;
-            }
-        }
-    }
+    getFileIndex(currentDir, dirpath, foundMatch);
 
     if (foundMatch == -1) {
         std::cout << "Error: no valid directory was found. \n";

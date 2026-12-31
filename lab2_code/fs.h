@@ -29,14 +29,17 @@ private:
     Disk disk;
     // size of a FAT entry is 2 bytes
     int16_t fat[BLOCK_SIZE/2];
-    int getFileIndex(std::string filepath, int& index);
+    int getFileIndex(int directory, std::string filepath, int& index);
     int readFile(int fileindex, std::string& content);
     int findFreeEntry(dir_entry *entries, int& index);
 
+    std::string getFileNameFromPath(std::string filepath);
+
     int currentDir; // BLOCK number of the current directory
-public:
+    public:
     FS();
     ~FS();
+    int resolvePath(std::string filepath, int& parentDirectory);
     // formats the disk, i.e., creates an empty file system
     int format();
     // create <filepath> creates a new file on the disk, the data content is

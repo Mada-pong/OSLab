@@ -7,16 +7,16 @@ filesystem: main.o shell.o fs.o disk.o
 	$(GCC) -std=c++11 -o filesystem main.o shell.o disk.o fs.o
 
 main.o: main.cpp shell.h disk.h
-	$(GCC) -std=c++11 -O2 -c main.cpp
+	$(GCC) -std=c++11 -g -O0 -c main.cpp
 
 shell.o: shell.cpp shell.h fs.h disk.h
-	$(GCC) -std=c++11 -O2 -c shell.cpp
+	$(GCC) -std=c++11 -g -O0 -c shell.cpp
 
 fs.o: fs.cpp fs.h disk.h
-	$(GCC) -std=c++11 -O2 -c fs.cpp
+	$(GCC) -std=c++11 -g -O0 -c fs.cpp
 
 disk.o: disk.cpp disk.h
-	$(GCC) -std=c++11 -O2 -c disk.cpp
+	$(GCC) -std=c++11 -g -O0 -c disk.cpp
 
 test_script1.o: test_script1.cpp test_script.h fs.h disk.h
 	$(GCC) -std=c++11 -O2 -c test_script1.cpp
