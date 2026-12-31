@@ -31,8 +31,9 @@ private:
     int16_t fat[BLOCK_SIZE/2];
     int getFileIndex(std::string filepath, int& index);
     int readFile(int fileindex, std::string& content);
-    int currentDir; // BLOCK number of the current directory
+    int findFreeEntry(dir_entry *entries, int& index);
 
+    int currentDir; // BLOCK number of the current directory
 public:
     FS();
     ~FS();

@@ -85,6 +85,29 @@ FS::readFile(int fileindex, std::string& content)
     return 0;
 }
 
+int
+FS::findFreeEntry(dir_entry *entries, int& index)
+{
+    int nrOfEntries = BLOCK_SIZE / sizeof(dir_entry);
+    index = -1; 
+
+    //Find a free entry in the directory
+    for (int i = 0; i < nrOfEntries; i++) {
+
+        //Check if directory is empty 
+        if (entries[i].file_name[0] == '\0') {
+            index = i;
+            break;
+        }
+    }
+
+    if (index == -1) {
+        return -1;
+    }
+
+    return 0;
+}
+
 // formats the disk, i.e., creates an empty file system
 int
 FS::format()
@@ -123,7 +146,7 @@ FS::create(std::string filepath)
     std::cout << "FS::create(" << filepath << ")\n";
 
     dir_entry root_dir[BLOCK_SIZE / sizeof(dir_entry)];
-    disk.read(ROOT_BLOCK, (uint8_t*)root_dir);
+    disk.read(currentDir, (uint8_t*)root_dir);
 
     int free_entry = -1;
 
@@ -487,41 +510,66 @@ FS::mv(std::string sourcepath, std::string destpath)
         return -1;
     }
 
-    int foundMatch = -1;
+    int sourceIndex = -1;
+    int destinationIndex = -1;
 
-    // loop every row and find the matching filename
-    for (int i = 0; i < nrOfEntries; i++) {
-
-        if (strcmp(root_dir[i].file_name, sourcepath.c_str()) == 0) {
-            
-            foundMatch = i; // remember this row
-        }
-        else if (strcmp(root_dir[i].file_name, destpath.c_str()) == 0) {
-            std::cout << "Can not MV to an existing destination path. \n";
-            return -1;
-        }
-    }
-
-    if (foundMatch == -1) {
-        std::cout << "FILE NOT FOUND\n";
-        
+    if (getFileIndex(sourcepath, sourceIndex) == -1 ){
+        std::cout << "Error: Source file was not found.\n";
         return -1;
     }
 
-    dir_entry entry{};
+    for (int i = 0; i < nrOfEntries; i++){
+        if (strcmp(root_dir[i].file_name, destpath.c_str()) == 0) {
+            if (root_dir[i].type == TYPE_DIR){
+                destinationIndex = i;
+                break;
+            }
+            else if (root_dir[i].type == TYPE_FILE){
+                std::cout << "Error: There is an existing file at destination path. \n";
+                return -1;
+            }
+        }
+    }
 
-    strncpy(entry.file_name, destpath.c_str(), sizeof(entry.file_name) - 1);
-    entry.file_name[55] = '\0';
-    entry.size = root_dir[foundMatch].size;
-    entry.first_blk = root_dir[foundMatch].first_blk;
-    entry.type = root_dir[foundMatch].type;
-    entry.access_rights = root_dir[foundMatch].access_rights;
+    if (root_dir[destinationIndex].type == TYPE_DIR) {
+        dir_entry emptyEntry = {};
 
-    //Overwrite the previous entry with the new entry
-    root_dir[foundMatch] = entry;
+        dir_entry tempEntry = root_dir[sourceIndex];
+        root_dir[sourceIndex] = emptyEntry;
+
+        dir_entry childEntries[nrOfEntries];
+        int freeEntryIndex = 0; 
+
+        disk.read(root_dir[destinationIndex].first_blk, (uint8_t*)childEntries);
+
+        if (findFreeEntry(childEntries, freeEntryIndex) == -1) {
+            std::cout << "Error: No free entry in the directory. \n";
+            return -1;
+        }
+
+        childEntries[freeEntryIndex] = tempEntry;
+
+        if(disk.write(root_dir[destinationIndex].first_blk, (uint8_t*)childEntries)) {
+            return -1;
+        }
+    }
+    else 
+    {
+        dir_entry entry{};
+
+        strncpy(entry.file_name, destpath.c_str(), sizeof(entry.file_name) - 1);
+        entry.file_name[55] = '\0';
+        entry.size = root_dir[sourceIndex].size;
+        entry.first_blk = root_dir[sourceIndex].first_blk;
+        entry.type = root_dir[sourceIndex].type;
+        entry.access_rights = root_dir[sourceIndex].access_rights;
+        
+        //Overwrite the previous entry with the new entry
+        root_dir[sourceIndex] = entry;
+    }
 
     //Save it to the disk 
-    if (disk.write(ROOT_BLOCK, (uint8_t*)root_dir) != 0) {
+    if (disk.write(currentDir, (uint8_t*)root_dir) != 0) {
         return -1;
     }
 
