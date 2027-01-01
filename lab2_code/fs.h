@@ -33,13 +33,17 @@ private:
     int readFile(int fileindex, std::string& content);
     int findFreeEntry(dir_entry *entries, int& index);
 
+    int getEntry(int directory, std::string entryName, dir_entry& entry);
+
     std::string getFileNameFromPath(std::string filepath);
+
+    int resolvePath(std::string filepath, int& parentDirectory);
+    int resolvePath(std::string filepath, dir_entry& entry);
 
     int currentDir; // BLOCK number of the current directory
     public:
     FS();
     ~FS();
-    int resolvePath(std::string filepath, int& parentDirectory);
     // formats the disk, i.e., creates an empty file system
     int format();
     // create <filepath> creates a new file on the disk, the data content is
