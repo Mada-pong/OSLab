@@ -85,6 +85,37 @@ FS::readFile(int fileindex, std::string& content)
 }
 
 int
+FS::readFile(dir_entry entry, std::string& content)
+{
+    int currentBlock = entry.first_blk;
+    int remainingBytes = entry.size;
+
+    int block_count = 0;
+
+    //Get all the content from previous file and move them into content string 
+    while (remainingBytes > 0 && currentBlock != FAT_EOF) {
+
+        uint8_t buffer[BLOCK_SIZE]; // temp space for 4096 bytes
+
+        if (disk.read(currentBlock, buffer) != 0) {
+            return -1;
+        }
+
+        // take the smallest number
+        int contentBytes = std::min(remainingBytes, BLOCK_SIZE);
+        
+        content.append(reinterpret_cast<char*>(buffer), contentBytes);
+
+        block_count++;
+        
+        remainingBytes -= contentBytes;
+        currentBlock = fat[currentBlock];
+    }
+
+    return 0;
+}
+
+int
 FS::findFreeEntry(dir_entry *entries, int& index)
 {
     int nrOfEntries = BLOCK_SIZE / sizeof(dir_entry);
@@ -134,6 +165,13 @@ FS::getEntry(int directory, std::string entryName, dir_entry& entry)
 int
 FS::resolvePath(std::string filepath, dir_entry& entry) 
 {
+    if (filepath == "/") {
+        entry.first_blk = ROOT_BLOCK;
+        entry.type = TYPE_DIR;
+
+        return 0;
+    }
+
     std::stringstream ss(filepath);
     std::string word; 
     std::vector<std::string> parts; 
@@ -158,7 +196,7 @@ FS::resolvePath(std::string filepath, dir_entry& entry)
 
     int startingPosition = 0; 
 
-    //Relative path 
+    //Absolute path 
     if (parts[0].empty()) {
         directory = ROOT_BLOCK;
         startingPosition = 1;
@@ -170,14 +208,17 @@ FS::resolvePath(std::string filepath, dir_entry& entry)
 
         int result = getEntry(directory, parts[i], tempEntry);
 
-        if (result == -1 && i == parts.size() - 1) {
-            break;
+        if (result == -1 && i == parts.size() -1) {
+            break; 
         }
-        else if (result == -1 && i < parts.size() - 1) {
-            return -1;
-        } 
 
-        directory = tempEntry.first_blk;
+        if (i < parts.size() - 1) {
+            if (tempEntry.type != TYPE_DIR) {
+                return -1;
+            }
+
+            directory = tempEntry.first_blk;
+        }
     }
 
     entry = tempEntry;
@@ -455,33 +496,23 @@ FS::cp(std::string sourcepath, std::string destpath)
     dir_entry sourceEntry = {};
     dir_entry destinationEntry = {};
     
-    resolvePath(sourcepath, sourceEntry);
+    if (resolvePath(sourcepath, sourceEntry) == -1) {
+        std::cout << "Error: Source file was not found. \n";
+    }
+
     resolvePath(destpath, destinationEntry);
     
+    if (destinationEntry.type == TYPE_FILE && sourceEntry.file_name == destinationEntry.file_name) {
+        std::cout << "Error: Another source file exist with the same name. \n";
+        return -1;
+    }
+
     int nrOfEntries = BLOCK_SIZE / sizeof(dir_entry);
-    
     dir_entry currentEntries[nrOfEntries];
-    disk.read(currentDir, (uint8_t*)currentEntries);
 
-    int sourceEntryIndex = -1;
-    int destinationPathIndex = -1;
-
-    getFileIndex(currentDir, sourcepath, sourceEntryIndex);
-    getFileIndex(currentDir, destpath, destinationPathIndex);
-
-    if (currentEntries[destinationPathIndex].file_name == currentEntries[sourceEntryIndex].file_name) {
-        std::cout << "Error: cannot use cp on an existing file.!\n";
-        return -1;
-    }
-
-    if (sourceEntryIndex == -1) {
-        std::cout << "Source or destination path was not found.\n";
-        return -1;
-    }
-    
     std::string content;
-    readFile(sourceEntryIndex, content);
-    
+    readFile(sourceEntry, content);
+
     //Find free fat indexes for block count 
     int block_count = (content.length() + BLOCK_SIZE - 1) / BLOCK_SIZE;
     int* fat_blocks = new int[block_count];
@@ -505,19 +536,17 @@ FS::cp(std::string sourcepath, std::string destpath)
 
     //Create an entry
     dir_entry entry{};
-
     entry.file_name[55] = '\0';
     entry.size = content.length();
-
     entry.first_blk = fat_blocks[0];
     entry.type = 0; 
-    entry.access_rights = 0x06;
+    entry.access_rights = READ | WRITE | EXECUTE;
 
     int destinationBlock = currentDir;
-
-    if (currentEntries[destinationPathIndex].type == TYPE_DIR) {
-        destinationBlock = currentEntries[destinationPathIndex].first_blk;
-
+    
+    if (destinationEntry.type == TYPE_DIR) {
+        destinationBlock = destinationEntry.first_blk;
+        
         strncpy(entry.file_name, sourcepath.c_str(), sizeof(entry.file_name) - 1);
 
         if (disk.read(destinationBlock, (uint8_t*)currentEntries) != 0) {
@@ -527,23 +556,16 @@ FS::cp(std::string sourcepath, std::string destpath)
     }
     else {
         strncpy(entry.file_name, destpath.c_str(), sizeof(entry.file_name) - 1);
-    }
 
-    int free_entry = -1; 
-
-    //Find a free entry in the directory
-    for (int i = 0; i < nrOfEntries; i++) {
-
-        //Check if directory is empty 
-        if (currentEntries[i].file_name[0] == '\0') {
-            if(free_entry == -1) {
-                free_entry = i;
-                break;
-            }
+        if (disk.read(destinationBlock, (uint8_t*)currentEntries) != 0) {
+            delete[] fat_blocks;
+            return -1;
         }
     }
 
-    if (free_entry == -1) {
+    int free_entry = -1; 
+    
+    if (findFreeEntry(currentEntries, free_entry) == -1) {
         std::cout << "Directory is full!\n";
 
         delete[] fat_blocks;
@@ -902,9 +924,10 @@ FS::mkdir(std::string dirpath)
 
     dir_entry entry = {}; 
 
-    if (resolvePath(dirpath, entry) == -1) {
+    if (resolvePath(dirpath, entry) == -1){
+        std::cout << "Error: Could not resolve path. \n";
         return -1;
-    }
+    } 
 
     dirpath = getFileNameFromPath(dirpath);
 

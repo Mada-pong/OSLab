@@ -31,6 +31,7 @@ private:
     int16_t fat[BLOCK_SIZE/2];
     int getFileIndex(int directory, std::string filepath, int& index);
     int readFile(int fileindex, std::string& content);
+    int readFile(dir_entry entry, std::string& content);
     int findFreeEntry(dir_entry *entries, int& index);
 
     int getEntry(int directory, std::string entryName, dir_entry& entry);
