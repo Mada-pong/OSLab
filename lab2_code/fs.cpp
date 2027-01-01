@@ -146,13 +146,14 @@ FS::resolvePath(std::string filepath, dir_entry& entry)
 
     //If there is no path, then there is no path to resolve here.
     if (parts.size() == 1) {
-        if (getEntry(directory, filepath, entry) == -1)
-        {
+        //Try to find an entry, if not default to the currentDir.
+        int result = getEntry(directory, filepath, entry);
+
+        if (result == -1) {
             entry.first_blk = directory;
-            return 0;
         }
-        
-        return -1;
+
+        return 0;
     }
 
     int startingPosition = 0; 
@@ -342,7 +343,7 @@ FS::create(std::string filepath)
         return -1;
     }
 
-    if (disk.write(ROOT_BLOCK, (uint8_t*)root_dir) != 0) {
+    if (disk.write(currentDir, (uint8_t*)root_dir) != 0) {
         return -1;
     }
 
@@ -451,6 +452,12 @@ FS::cp(std::string sourcepath, std::string destpath)
 {
     std::cout << "FS::cp(" << sourcepath << "," << destpath << ")\n";
 
+    dir_entry sourceEntry = {};
+    dir_entry destinationEntry = {};
+    
+    resolvePath(sourcepath, sourceEntry);
+    resolvePath(destpath, destinationEntry);
+    
     int nrOfEntries = BLOCK_SIZE / sizeof(dir_entry);
     
     dir_entry currentEntries[nrOfEntries];
@@ -462,12 +469,12 @@ FS::cp(std::string sourcepath, std::string destpath)
     getFileIndex(currentDir, sourcepath, sourceEntryIndex);
     getFileIndex(currentDir, destpath, destinationPathIndex);
 
-    if (currentEntries[destinationPathIndex].type == TYPE_FILE) {
+    if (currentEntries[destinationPathIndex].file_name == currentEntries[sourceEntryIndex].file_name) {
         std::cout << "Error: cannot use cp on an existing file.!\n";
         return -1;
     }
 
-    if (sourceEntryIndex == -1 || destinationPathIndex == -1) {
+    if (sourceEntryIndex == -1) {
         std::cout << "Source or destination path was not found.\n";
         return -1;
     }
@@ -980,28 +987,18 @@ FS::cd(std::string dirpath)
 {
     std::cout << "FS::cd(" << dirpath << ")\n";
 
-    int nrOfEntries = BLOCK_SIZE / sizeof(dir_entry);
-    dir_entry currentEntries[nrOfEntries];
-
-    if (disk.read(currentDir, (uint8_t*)currentEntries) != 0) {
-        return -1;
+    dir_entry entry = {};
+    
+    if (resolvePath(dirpath, entry) == -1) {
+        std::cout << "Error: No valid directory was found. \n";
     }
 
-    int foundMatch = -1;
-
-    getFileIndex(currentDir, dirpath, foundMatch);
-
-    if (foundMatch == -1) {
-        std::cout << "Error: no valid directory was found. \n";
-        return -1;
-    }
-
-    if (currentEntries[foundMatch].type != TYPE_DIR) {
+    if (entry.type == TYPE_FILE) {
         std::cout << "Error: trying to use CD for a file. \n";
         return -1;
     }
 
-    currentDir = currentEntries[foundMatch].first_blk;
+    currentDir = entry.first_blk;
 
     return 0;
 }

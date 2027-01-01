@@ -37,7 +37,6 @@ private:
 
     std::string getFileNameFromPath(std::string filepath);
 
-    int resolvePath(std::string filepath, int& parentDirectory);
     int resolvePath(std::string filepath, dir_entry& entry);
 
     int currentDir; // BLOCK number of the current directory
