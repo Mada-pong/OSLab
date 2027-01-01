@@ -389,6 +389,11 @@ FS::cat(std::string filepath)
         return -1;
     }
 
+    if (!(currentEntries[foundMatch].access_rights & READ)) {
+        std::cout << "ERROR: Cannot read this file\n";
+        return -1;
+    }
+
     // Start at block foundMatch with remainingBytes
     int currentBlock = currentEntries[foundMatch].first_blk;
     int remainingBytes = currentEntries[foundMatch].size;
@@ -424,7 +429,7 @@ FS::ls()
         return -1;
     }
 
-    std::cout << "name\t type\t size\n"; // header
+     std::cout << "name\t type\t accessrights\t size\n"; // header
 
     // Loop thru rows and print out used rows ( SKIP unused rows thats '\0' and "..")
     for (int i = 0; i < nrOfEntries; i++) {
@@ -432,13 +437,26 @@ FS::ls()
         if (entries[i].file_name[0] == '\0' || strcmp(entries[i].file_name, "..") == 0) {
             continue;
         }
+
+        // rwx printouts 
+        std::string accesRightText = "---";
+
+        if (entries[i].access_rights & READ) {
+            accesRightText[0] = 'r';
+        }
+        if (entries[i].access_rights & WRITE) {
+            accesRightText[1] = 'w';
+        }
+        if (entries[i].access_rights & EXECUTE) {
+            accesRightText[2] = 'x';
+        }
         
         if (entries[i].type == TYPE_DIR) {
 
-            std::cout << entries[i].file_name << "\t dir\t -\n";
+            std::cout << entries[i].file_name << "\t dir\t " << accesRightText << "\t -\n";
         }
         else {
-            std::cout << entries[i].file_name << "\t file\t " << entries[i].size << "\n";
+            std::cout << entries[i].file_name << "\t file\t " << accesRightText << "\t " << entries[i].size << "\n";
         }
     }
 
@@ -775,9 +793,17 @@ FS::append(std::string filepath1, std::string filepath2)
     if (getFileIndex(currentDir, filepath1, foundSourceFile) == -1){
         return -1;
     }
-
-    
     if (getFileIndex(currentDir, filepath2, foundDestinationFile) == -1){
+        return -1;
+    }
+
+    if (!(root_dir[foundSourceFile].access_rights & READ)) {
+        std::cout << "ERROR: cannot read the src file\n";
+        return -1;
+    }
+
+    if (!(root_dir[foundDestinationFile].access_rights & WRITE)) {
+        std::cout << "ERROR: cannot write to destination file\n";
         return -1;
     }
 
@@ -791,6 +817,7 @@ FS::append(std::string filepath1, std::string filepath2)
     if (readFile(foundDestinationFile, destContent) == -1) {
         return -1;
     }
+    
 
     destContent += sourceContent;
 
@@ -860,8 +887,9 @@ FS::append(std::string filepath1, std::string filepath2)
     entry.size = destContent.length();
 
     entry.first_blk = fat_blocks[0];
-    entry.type = 0; 
-    entry.access_rights = 0x06;
+    entry.type = 0;
+    // Keeps now the old access right and doesnt change with Append
+    entry.access_rights = root_dir[foundDestinationFile].access_rights;
 
     //Add the entry to the directory
     root_dir[foundDestinationFile] = entry;
@@ -1054,5 +1082,33 @@ int
 FS::chmod(std::string accessrights, std::string filepath)
 {
     std::cout << "FS::chmod(" << accessrights << "," << filepath << ")\n";
+
+    if (accessrights.length() != 1 || accessrights[0] < '0' || accessrights[0] > '7') {
+
+        std::cout << "ERROR: Enter a valid digit between 0-7";
+        return -1;
+    }
+
+    int nrOfEntries = BLOCK_SIZE / sizeof(dir_entry);
+    dir_entry currentEntries[nrOfEntries];
+
+    if (disk.read(currentDir, (uint8_t*)currentEntries) != 0) {
+        return -1;
+    }
+
+
+    int index = -1;
+    if (getFileIndex(currentDir, filepath, index) == -1) {
+
+        std::cout << "ERROR: NOT FOUND";
+        return -1;
+    }
+
+    currentEntries[index].access_rights = accessrights[0] - '0'; // Ascii subtraction
+
+    if (disk.write(currentDir, (uint8_t*)currentEntries) != 0) {
+        return -1;
+    }
+
     return 0;
 }
