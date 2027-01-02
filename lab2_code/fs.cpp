@@ -181,6 +181,7 @@ FS::resolvePath(std::string filepath, dir_entry& entry)
     }
     
     int directory = currentDir; 
+    entry.first_blk = directory;
 
     //If there is no path, then there is no path to resolve here.
     if (parts.size() == 1) {
@@ -234,6 +235,31 @@ FS::getFileNameFromPath(std::string filepath)
     }
 
     return parts[parts.size() - 1];
+}
+
+int
+FS::findDirectoryForFile(std::string filePath, std::string fileName)
+{
+    dir_entry sourceDirectoryEntry = {};
+    sourceDirectoryEntry.first_blk = currentDir;
+    sourceDirectoryEntry.type == TYPE_DIR;
+    std::string sourcePath = filePath;
+
+    if (sourcePath.find('/') != std::string::npos) {
+        std::string fileEnd = "/" + std::string(fileName);
+        std::string sourceDirectoryPath = sourcePath;
+        sourceDirectoryPath.erase(sourceDirectoryPath.size() - fileEnd.length());
+    
+        if (sourceDirectoryPath.empty()){
+            sourceDirectoryPath = "/";
+        }
+
+        resolvePath(sourceDirectoryPath, sourceDirectoryEntry);
+
+        return sourceDirectoryEntry.first_blk;
+    }
+
+    return currentDir;
 }
 
 // formats the disk, i.e., creates an empty file system
@@ -645,28 +671,11 @@ FS::mv(std::string sourcepath, std::string destpath)
         return -1;
     }
 
+    int sourceDirectoryBlock = findDirectoryForFile(sourcepath, sourceEntry.file_name);
+
     if (sourceEntry.type != TYPE_FILE) {
         std::cout << "Error: Source entry is not a file. \n";
         return -1; 
-    }
-
-    dir_entry sourceDirectoryEntry = {};
-    sourceDirectoryEntry.first_blk = currentDir;
-    sourceDirectoryEntry.type == TYPE_DIR;
-
-    dir_entry directory[nrOfEntries];
-
-    if (sourcepath.find('/') != std::string::npos) {
-        std::string fileEnd = "/" + std::string(sourceEntry.file_name);
-        std::string sourceDirectoryPath = sourcepath;
-        sourceDirectoryPath.erase(sourceDirectoryPath.size() - fileEnd.length());
-    
-        if (sourceDirectoryPath.empty()){
-            sourceDirectoryPath = "/";
-        }
-
-        resolvePath(sourceDirectoryPath, sourceDirectoryEntry);
-
     }
     
     resolvePath(destpath, destinationEntry);
@@ -675,14 +684,16 @@ FS::mv(std::string sourcepath, std::string destpath)
         std::cout << "Error: There is an existing file at destination path. \n";
         return -1;
     }   
+
+    dir_entry directory[nrOfEntries];
     
     if (destinationEntry.type == TYPE_DIR) {
         //Read directory and clear old entry
-        disk.read(sourceDirectoryEntry.first_blk, (uint8_t*)directory);
+        disk.read(sourceDirectoryBlock, (uint8_t*)directory);
 
         int sourceindex = -1;
         getFileNameFromPath(sourcepath);
-        getFileIndex(sourceDirectoryEntry.first_blk, getFileNameFromPath(sourcepath), sourceindex);
+        getFileIndex(sourceDirectoryBlock, getFileNameFromPath(sourcepath), sourceindex);
 
         directory[sourceindex] = dir_entry{};
 
@@ -697,7 +708,7 @@ FS::mv(std::string sourcepath, std::string destpath)
 
         childEntries[freeEntryIndex] = sourceEntry;
 
-        if(disk.write(sourceDirectoryEntry.first_blk, (uint8_t*)directory)) {
+        if(disk.write(sourceDirectoryBlock, (uint8_t*)directory)) {
             return -1;
         }
 
@@ -707,10 +718,10 @@ FS::mv(std::string sourcepath, std::string destpath)
     }
     else 
     {
-        disk.read(sourceDirectoryEntry.first_blk, (uint8_t*)directory);
+        disk.read(sourceDirectoryBlock, (uint8_t*)directory);
 
         int sourceIndex = -1; 
-        getFileIndex(sourceDirectoryEntry.first_blk, sourceEntry.file_name, sourceIndex);
+        getFileIndex(sourceDirectoryBlock, sourceEntry.file_name, sourceIndex);
 
         dir_entry entry{};
 
@@ -740,34 +751,15 @@ FS::rm(std::string filepath)
     std::cout << "FS::rm(" << filepath << ")\n";
 
     int nrOfEntries = BLOCK_SIZE / sizeof(dir_entry);
-    dir_entry current_directory[nrOfEntries];
 
-    if (disk.read(currentDir, (uint8_t*)current_directory) != 0) {
-        std::cout << "Something went wrong, cannot read from Root directory\n";
-        return -1;
-    }
+    dir_entry entry = {};
 
-    int foundMatch = -1;
+    resolvePath(filepath, entry);
 
-    // loop every row and find the matching filename
-    for (int i = 0; i < nrOfEntries; i++) {
-
-        if (strcmp(current_directory[i].file_name, filepath.c_str()) == 0) {
-            
-            foundMatch = i; // remember this row
-        }
-    }
-
-    if (foundMatch == -1) {
-        std::cout << "FILE NOT FOUND\n";
-        
-        return -1;
-    }
-
-    int current_block = current_directory[foundMatch].first_blk; 
+    int current_block = entry.first_blk; 
 
     //check if the directory has more than 1 item
-    if (current_directory[foundMatch].type == TYPE_DIR) {
+    if (entry.type == TYPE_DIR) {
         dir_entry childEntries[nrOfEntries]; 
         disk.read(current_block, (uint8_t*)childEntries);
 
@@ -775,6 +767,13 @@ FS::rm(std::string filepath)
 
         for (int i = 0; i < nrOfEntries; i++) {
             if (childEntries[i].file_name[0] != '\0') {
+
+                //Exclude parent directory entry
+                if (childEntries[i].file_name[0] == '.' &&
+                    childEntries[i].file_name[1] == '.') {
+                        continue;
+                    }
+
                 entryCount++;
 
                 if (entryCount >= 1){
@@ -800,14 +799,23 @@ FS::rm(std::string filepath)
 
     fat[current_block] = FAT_FREE;
 
-    dir_entry empty_entry = {};
-    current_directory[foundMatch] = empty_entry;
+    int directoryBlock = findDirectoryForFile(filepath, entry.file_name);
+
+    std::string fileName = getFileNameFromPath(filepath);
+
+    int fileIndex = -1;
+    getFileIndex(directoryBlock, fileName, fileIndex);
     
+    dir_entry current_directory[nrOfEntries];
+    disk.read(directoryBlock, (uint8_t*)current_directory);
+
+    current_directory[fileIndex] = dir_entry{};
+
     if (disk.write(FAT_BLOCK, (uint8_t*)fat) != 0) {
         return -1;
     }
 
-    if (disk.write(currentDir, (uint8_t*)current_directory) != 0) {
+    if (disk.write(directoryBlock, (uint8_t*)current_directory) != 0) {
         return -1;
     }
 

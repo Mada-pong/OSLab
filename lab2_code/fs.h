@@ -35,6 +35,7 @@ private:
     int findFreeEntry(dir_entry *entries, int& index);
 
     int getEntry(int directory, std::string entryName, dir_entry& entry);
+    int findDirectoryForFile(std::string filePath, std::string fileName);
 
     std::string getFileNameFromPath(std::string filepath);
 
