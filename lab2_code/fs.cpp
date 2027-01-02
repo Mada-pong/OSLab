@@ -421,45 +421,24 @@ FS::cat(std::string filepath)
 {
     std::cout << "FS::cat(" << filepath << ")\n";
 
-    // read the current dir and make space for 64 in memory (rows)
-    int nrOfEntries = BLOCK_SIZE / sizeof(dir_entry);
-    dir_entry currentEntries[nrOfEntries];
-
-    if (disk.read(currentDir, (uint8_t*)currentEntries) != 0) {
-        std::cout << "Something went wrong, cannot read from current directory\n";
-        return -1;
+    dir_entry entry; 
+    if (resolvePath(filepath, entry) != 0) {
+        std::cout << "Error: No file was found with given path. \n";
     }
 
-    int foundMatch = -1;
-
-    // loop every row and find the matching filename
-    for (int i = 0; i < nrOfEntries; i++) {
-
-        if (strcmp(currentEntries[i].file_name, filepath.c_str()) == 0) {
-            
-            foundMatch = i; // remember this row
-            break;
-        }
-    }
-
-    if (foundMatch == -1) {
-        std::cout << "FILE NOT FOUND\n";
-        
-        return -1;
-    }
-    if (currentEntries[foundMatch].type == TYPE_DIR) {
+    if (entry.type == TYPE_DIR) {
         std::cout << "ERROR: This is a directory and NOT A FILE\n";
         return -1;
     }
 
-    if (!(currentEntries[foundMatch].access_rights & READ)) {
+    if (!(entry.access_rights & READ)) {
         std::cout << "ERROR: Cannot read this file\n";
         return -1;
     }
 
     // Start at block foundMatch with remainingBytes
-    int currentBlock = currentEntries[foundMatch].first_blk;
-    int remainingBytes = currentEntries[foundMatch].size;
+    int currentBlock = entry.first_blk;
+    int remainingBytes = entry.size;
 
     while (remainingBytes > 0 && currentBlock != FAT_EOF) {
 
