@@ -299,28 +299,23 @@ FS::create(std::string filepath)
 {
     std::cout << "FS::create(" << filepath << ")\n";
 
-    dir_entry root_dir[BLOCK_SIZE / sizeof(dir_entry)];
-    disk.read(currentDir, (uint8_t*)root_dir);
+    dir_entry directoryEntry; 
+    resolvePath(filepath, directoryEntry);
 
-    int free_entry = -1;
-
-    for (int i = 0; i < BLOCK_SIZE / sizeof(dir_entry); i++) {
-
-        //Check if directory is empty 
-        if (root_dir[i].file_name[0] != '\0') {
-
-            if (strcmp(root_dir[i].file_name, filepath.c_str()) == 0) {
-                std::cout << "File already exists!\n";
-                return -1;
-            }   
-        }
-
-        else if (free_entry == -1) {
-            free_entry = i;
-        }
+    if (directoryEntry.type == TYPE_FILE) {
+        std::cout << "Error: File already exists!\n";
+        return -1;
     }
 
-    if (free_entry == -1) {
+    int freeEntry = -1;
+    int nrOfEntries = BLOCK_SIZE / sizeof(dir_entry);
+
+    dir_entry directoryEntries[nrOfEntries];
+    disk.read(directoryEntry.first_blk, (uint8_t*)directoryEntries);
+
+    findFreeEntry(directoryEntries, freeEntry);
+
+    if (freeEntry == -1) {
         std::cout << "Directory is full!\n";
         return -1;
     }
@@ -344,10 +339,6 @@ FS::create(std::string filepath)
         //case for 0 content
     }
 
-    strncpy(entry.file_name, filepath.c_str(), sizeof(entry.file_name) - 1);
-    entry.file_name[55] = '\0';
-    entry.size = content.length();
-
     int fat_blocks_needed = (content.length() + BLOCK_SIZE - 1) / BLOCK_SIZE;
     int* fat_blocks = new int[fat_blocks_needed];
     int fat_count = 0;
@@ -369,11 +360,16 @@ FS::create(std::string filepath)
         return -1;
     }
 
+    std::string fileName = getFileNameFromPath(filepath);
+
+    strncpy(entry.file_name, fileName.c_str(), sizeof(entry.file_name) - 1);
+    entry.file_name[55] = '\0';
+    entry.size = content.length();
     entry.first_blk = fat_blocks[0];
     entry.type = 0; 
     entry.access_rights = 0x06;
 
-    root_dir[free_entry] = entry;
+    directoryEntries[freeEntry] = entry;
 
     //Modify the fat array properly 
     for (int i = 0; i < fat_blocks_needed; i++) {
@@ -406,7 +402,7 @@ FS::create(std::string filepath)
         return -1;
     }
 
-    if (disk.write(currentDir, (uint8_t*)root_dir) != 0) {
+    if (disk.write(directoryEntry.first_blk, (uint8_t*)directoryEntries) != 0) {
         return -1;
     }
 
