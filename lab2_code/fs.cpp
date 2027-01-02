@@ -185,11 +185,7 @@ FS::resolvePath(std::string filepath, dir_entry& entry)
     //If there is no path, then there is no path to resolve here.
     if (parts.size() == 1) {
         //Try to find an entry, if not default to the currentDir.
-        int result = getEntry(directory, filepath, entry);
-
-        if (result == -1) {
-            entry.first_blk = directory;
-        }
+        getEntry(directory, filepath, entry);
 
         return 0;
     }
@@ -622,73 +618,97 @@ FS::mv(std::string sourcepath, std::string destpath)
     std::cout << "FS::mv(" << sourcepath << "," << destpath << ")\n";
 
     int nrOfEntries = BLOCK_SIZE / sizeof(dir_entry);
-    dir_entry root_dir[nrOfEntries];
 
-    if (disk.read(currentDir, (uint8_t*)root_dir) != 0) {
-        std::cout << "Something went wrong, cannot read from Root directory\n";
-        return -1;
-    }
+    dir_entry sourceEntry = {};
+    dir_entry destinationEntry = {};
 
-    int sourceIndex = -1;
-    int destinationIndex = -1;
-
-    if (getFileIndex(currentDir, sourcepath, sourceIndex) == -1 ){
+    if (resolvePath(sourcepath, sourceEntry) == -1) {
         std::cout << "Error: Source file was not found.\n";
         return -1;
     }
 
-    for (int i = 0; i < nrOfEntries; i++){
-        if (strcmp(root_dir[i].file_name, destpath.c_str()) == 0) {
-            if (root_dir[i].type == TYPE_DIR){
-                destinationIndex = i;
-                break;
-            }
-            else if (root_dir[i].type == TYPE_FILE){
-                std::cout << "Error: There is an existing file at destination path. \n";
-                return -1;
-            }
-        }
+    if (sourceEntry.type != TYPE_FILE) {
+        std::cout << "Error: Source entry is not a file. \n";
+        return -1; 
     }
 
-    if (root_dir[destinationIndex].type == TYPE_DIR) {
-        dir_entry emptyEntry = {};
+    dir_entry sourceDirectoryEntry = {};
+    sourceDirectoryEntry.first_blk = currentDir;
+    sourceDirectoryEntry.type == TYPE_DIR;
 
-        dir_entry tempEntry = root_dir[sourceIndex];
-        root_dir[sourceIndex] = emptyEntry;
+    dir_entry directory[nrOfEntries];
+
+    if (sourcepath.find('/') != std::string::npos) {
+        std::string fileEnd = "/" + std::string(sourceEntry.file_name);
+        std::string sourceDirectoryPath = sourcepath;
+        sourceDirectoryPath.erase(sourceDirectoryPath.size() - fileEnd.length());
+    
+        if (sourceDirectoryPath.empty()){
+            sourceDirectoryPath = "/";
+        }
+
+        resolvePath(sourceDirectoryPath, sourceDirectoryEntry);
+
+    }
+    
+    resolvePath(destpath, destinationEntry);
+    
+    if (destinationEntry.type == TYPE_FILE) {
+        std::cout << "Error: There is an existing file at destination path. \n";
+        return -1;
+    }   
+    
+    if (destinationEntry.type == TYPE_DIR) {
+        //Read directory and clear old entry
+        disk.read(sourceDirectoryEntry.first_blk, (uint8_t*)directory);
+
+        int sourceindex = -1;
+        getFileNameFromPath(sourcepath);
+        getFileIndex(sourceDirectoryEntry.first_blk, getFileNameFromPath(sourcepath), sourceindex);
+
+        directory[sourceindex] = dir_entry{};
 
         dir_entry childEntries[nrOfEntries];
+        disk.read(destinationEntry.first_blk, (uint8_t*)childEntries);
+        
         int freeEntryIndex = 0; 
-
-        disk.read(root_dir[destinationIndex].first_blk, (uint8_t*)childEntries);
-
         if (findFreeEntry(childEntries, freeEntryIndex) == -1) {
             std::cout << "Error: No free entry in the directory. \n";
             return -1;
         }
 
-        childEntries[freeEntryIndex] = tempEntry;
+        childEntries[freeEntryIndex] = sourceEntry;
 
-        if(disk.write(root_dir[destinationIndex].first_blk, (uint8_t*)childEntries)) {
+        if(disk.write(sourceDirectoryEntry.first_blk, (uint8_t*)directory)) {
+            return -1;
+        }
+
+        if(disk.write(destinationEntry.first_blk, (uint8_t*)childEntries)) {
             return -1;
         }
     }
     else 
     {
+        disk.read(sourceDirectoryEntry.first_blk, (uint8_t*)directory);
+
+        int sourceIndex = -1; 
+        getFileIndex(sourceDirectoryEntry.first_blk, sourceEntry.file_name, sourceIndex);
+
         dir_entry entry{};
 
         strncpy(entry.file_name, destpath.c_str(), sizeof(entry.file_name) - 1);
         entry.file_name[55] = '\0';
-        entry.size = root_dir[sourceIndex].size;
-        entry.first_blk = root_dir[sourceIndex].first_blk;
-        entry.type = root_dir[sourceIndex].type;
-        entry.access_rights = root_dir[sourceIndex].access_rights;
+        entry.size = sourceEntry.size;
+        entry.first_blk = sourceEntry.first_blk;
+        entry.type = sourceEntry.type;
+        entry.access_rights = sourceEntry.access_rights;
         
         //Overwrite the previous entry with the new entry
-        root_dir[sourceIndex] = entry;
+        directory[sourceIndex] = entry;
     }
 
     //Save it to the disk 
-    if (disk.write(currentDir, (uint8_t*)root_dir) != 0) {
+    if (disk.write(currentDir, (uint8_t*)directory) != 0) {
         return -1;
     }
 
