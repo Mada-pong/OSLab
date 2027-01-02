@@ -299,10 +299,12 @@ FS::create(std::string filepath)
 {
     std::cout << "FS::create(" << filepath << ")\n";
 
-    dir_entry directoryEntry; 
+    dir_entry directoryEntry = {}; 
     resolvePath(filepath, directoryEntry);
 
-    if (directoryEntry.type == TYPE_FILE) {
+    std::string fileName = getFileNameFromPath(filepath);
+
+    if (directoryEntry.file_name == fileName) {
         std::cout << "Error: File already exists!\n";
         return -1;
     }
@@ -359,8 +361,6 @@ FS::create(std::string filepath)
         std::cout << "Not enough memory.\n";
         return -1;
     }
-
-    std::string fileName = getFileNameFromPath(filepath);
 
     strncpy(entry.file_name, fileName.c_str(), sizeof(entry.file_name) - 1);
     entry.file_name[55] = '\0';
@@ -804,11 +804,24 @@ FS::append(std::string filepath1, std::string filepath2)
 {
     std::cout << "FS::append(" << filepath1 << "," << filepath2 << ")\n";
 
-    int nrOfEntries = BLOCK_SIZE / sizeof(dir_entry);
-    dir_entry root_dir[nrOfEntries];
+    dir_entry sourceEntryFile, destinationEntryFile;
 
-    if (disk.read(ROOT_BLOCK, (uint8_t*)root_dir) != 0) {
-        std::cout << "Something went wrong, cannot read from Root directory\n";
+    resolvePath(filepath1, sourceEntryFile);
+    resolvePath(filepath2, destinationEntryFile);
+
+    if (sourceEntryFile.type != TYPE_FILE || destinationEntryFile.type != TYPE_FILE) {
+        std::cout << "Error: One or both are not files. \n";    
+
+        return -1;
+    }
+
+    if (!(sourceEntryFile.access_rights & READ)) {
+        std::cout << "ERROR: cannot read the src file\n";
+        return -1;
+    }
+
+    if (!(destinationEntryFile.access_rights & WRITE)) {
+        std::cout << "ERROR: cannot write to destination file\n";
         return -1;
     }
 
@@ -822,16 +835,6 @@ FS::append(std::string filepath1, std::string filepath2)
         return -1;
     }
 
-    if (!(root_dir[foundSourceFile].access_rights & READ)) {
-        std::cout << "ERROR: cannot read the src file\n";
-        return -1;
-    }
-
-    if (!(root_dir[foundDestinationFile].access_rights & WRITE)) {
-        std::cout << "ERROR: cannot write to destination file\n";
-        return -1;
-    }
-
     std::string sourceContent;
     std::string destContent;
 
@@ -842,7 +845,6 @@ FS::append(std::string filepath1, std::string filepath2)
     if (readFile(foundDestinationFile, destContent) == -1) {
         return -1;
     }
-    
 
     destContent += sourceContent;
 
@@ -895,7 +897,7 @@ FS::append(std::string filepath1, std::string filepath2)
     }
     
     //Free the old FAT chain. 
-    int current_block = root_dir[foundDestinationFile].first_blk; 
+    int current_block = destinationEntryFile.first_blk; 
 
     while (current_block != FAT_EOF) {
         int next_block = fat[current_block];
@@ -910,21 +912,26 @@ FS::append(std::string filepath1, std::string filepath2)
     strncpy(entry.file_name, filepath2.c_str(), sizeof(entry.file_name) - 1);
     entry.file_name[55] = '\0';
     entry.size = destContent.length();
-
     entry.first_blk = fat_blocks[0];
     entry.type = 0;
     // Keeps now the old access right and doesnt change with Append
-    entry.access_rights = root_dir[foundDestinationFile].access_rights;
+    entry.access_rights = destinationEntryFile.access_rights;
+
+    int directoryBlock = findDirectoryForFile(filepath2, destinationEntryFile.file_name);
+    int nrOfEntries = BLOCK_SIZE / sizeof(dir_entry);
+    dir_entry directoryEntries[nrOfEntries];
+
+    disk.read(directoryBlock, (uint8_t*)directoryEntries);
 
     //Add the entry to the directory
-    root_dir[foundDestinationFile] = entry;
+    directoryEntries[foundDestinationFile] = entry;
 
 
     if (disk.write(FAT_BLOCK, (uint8_t*)fat) != 0) {
         return -1;
     }
 
-    if (disk.write(ROOT_BLOCK, (uint8_t*)root_dir) != 0) {
+    if (disk.write(directoryBlock, (uint8_t*)directoryEntries) != 0) {
         return -1;
     }
 
